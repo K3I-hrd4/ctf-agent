@@ -1,0 +1,9 @@
+services:
+  osint:
+    build: .
+    container_name: ctf-osint
+    volumes:
+      - ./workspace:/workspace
+    network_mode: host
+    stdin_open: true
+    tty: true

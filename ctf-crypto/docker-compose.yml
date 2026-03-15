@@ -1,0 +1,9 @@
+services:
+  crypto:
+    build: .
+    container_name: ctf-crypto
+    volumes:
+      - ./workspace:/workspace
+    network_mode: host
+    stdin_open: true
+    tty: true

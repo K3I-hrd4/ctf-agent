@@ -1,0 +1,9 @@
+services:
+  web:
+    build: .
+    container_name: ctf-web
+    volumes:
+      - ./workspace:/workspace
+    network_mode: host
+    stdin_open: true
+    tty: true
