@@ -14,14 +14,35 @@ OSINTは他のCTFジャンルと異なり、**最終判断は必ず人間が行�
 完全自動でフラグを確定するのではなく、
 「人間が判断できる状態まで調査を進める」ことがゴールです。
 
+## 実行環境
+- すべてのコマンドは Docker コンテナ `ctf-osint` 内で実行する
+- ファイルの読み書きはホスト側ツール（Read/Write/Edit）を使い、実行のみ docker exec を使う
+- 実行コマンドの基本形: `docker exec ctf-osint <コマンド>`
+
+## コンテナのライフサイクル
+
+### 起動（作業開始時に必ず実行）
+```bash
+docker rm -f ctf-osint 2>/dev/null || true
+docker run -d --name ctf-osint \
+  -v /home/kali/ctf-agent/ctf-OSINT/workspace:/workspace \
+  ctf-osint-osint
+docker ps | grep ctf-osint
+```
+
+### 削除（作業完了後に必ず実行）
+```bash
+docker rm -f ctf-osint
+```
+
 ## カテゴリ別フロー
 
 ---
 
 ### Phase 1: 問題の初期調査
 ```bash
-ls -la /workspace/<問題名>/
-file /workspace/<問題名>/*
+docker exec ctf-osint ls -la /workspace/<問題名>/
+docker exec ctf-osint file /workspace/<問題名>/*
 # 問題文・添付ファイルをすべて確認してカテゴリを判定
 ```
 
@@ -45,10 +66,10 @@ file /workspace/<問題名>/*
 画像から撮影場所を特定する。
 ```bash
 # Step 1: メタデータからGPS情報を確認
-exiftool /workspace/<問題名>/<image> | grep -iE "GPS|Latitude|Longitude|Location"
+docker exec ctf-osint exiftool /workspace/<問題名>/<image> | grep -iE "GPS|Latitude|Longitude|Location"
 
 # GPS座標が得られた場合
-python3 << 'PYTHON'
+docker exec -i ctf-osint python3 << 'PYTHON'
 from geopy.geocoders import Nominatim
 geolocator = Nominatim(user_agent="ctf_osint")
 location = geolocator.reverse("<緯度>, <経度>")
@@ -56,8 +77,8 @@ print(location.address)
 PYTHON
 
 # Step 2: 画像の視覚的手がかりを抽出
-exiftool /workspace/<問題名>/<image>  # 全メタデータ確認
-strings /workspace/<問題名>/<image>   # 文字列の抽出
+docker exec ctf-osint exiftool /workspace/<問題名>/<image>
+docker exec ctf-osint strings /workspace/<問題名>/<image>
 
 # Step 3: 画像内のテキスト・看板・標識を分析
 # → Claude Codeのビジョン機能で画像を直接読み込み分析すること
@@ -83,12 +104,12 @@ echo "Google Street View: https://maps.google.com/?layer=c&cbll=<緯度>,<経度
 USERNAME="<ユーザー名>"
 
 # SNSアカウント横断検索
-python3 /opt/sherlock/sherlock/sherlock.py "$USERNAME" \
+docker exec ctf-osint python3 /opt/sherlock/sherlock/sherlock.py "$USERNAME" \
     --output /workspace/<問題名>/output/sherlock_results.txt \
     --timeout 10
 
 # 結果確認
-cat /workspace/<問題名>/output/sherlock_results.txt | grep "\[+\]"
+docker exec ctf-osint bash -c "cat /workspace/<問題名>/output/sherlock_results.txt | grep '\[+\]'"
 ```
 ```python
 # output/recon.py
@@ -136,14 +157,14 @@ for item in cdx.snapshots():
 COMPANY="<企業名・ドメイン>"
 
 # WHOIS調査
-whois "$COMPANY" | tee /workspace/<問題名>/output/whois.txt
+docker exec ctf-osint whois "$COMPANY" | tee /workspace/<問題名>/output/whois.txt
 
 # DNS調査
-dig "$COMPANY" ANY
-nslookup "$COMPANY"
+docker exec ctf-osint dig "$COMPANY" ANY
+docker exec ctf-osint nslookup "$COMPANY"
 
 # サブドメイン探索
-python3 /opt/theHarvester/theHarvester.py \
+docker exec ctf-osint python3 /opt/theHarvester/theHarvester.py \
     -d "$COMPANY" -b bing,google \
     -f /workspace/<問題名>/output/harvester.html
 ```
@@ -218,7 +239,7 @@ LOCATION="<場所>"
 YEAR="<年>"
 
 # Wayback Machineで当時のWebページを確認
-python3 << 'PYTHON'
+docker exec -i ctf-osint python3 << 'PYTHON'
 from waybackpy import WaybackMachineCDXServerAPI
 url = "https://<対象サイト>"
 cdx = WaybackMachineCDXServerAPI(url)
@@ -259,33 +280,33 @@ echo "OpenStreetMap（militaryタグ）: https://www.openstreetmap.org/"
 FILE="/workspace/<問題名>/<file>"
 
 # 完全なメタデータ出力
-exiftool -a -u "$FILE" | tee /workspace/<問題名>/output/metadata.txt
+docker exec ctf-osint exiftool -a -u "$FILE" | tee /workspace/<問題名>/output/metadata.txt
 
 # ファイル形式別の追加解析
-case $(file "$FILE") in
+docker exec ctf-osint bash -c "
+case \$(file '$FILE') in
     *JPEG*|*PNG*|*image*)
-        # ステガノグラフィ確認
-        steghide info "$FILE" 2>/dev/null
-        binwalk "$FILE"
-        strings "$FILE" | grep -iE "flag|ctf|diver|key|secret"
+        steghide info '$FILE' 2>/dev/null
+        binwalk '$FILE'
+        strings '$FILE' | grep -iE 'flag|ctf|diver|key|secret'
         ;;
     *PDF*)
-        strings "$FILE" | grep -iE "flag|ctf|author|creator"
-        exiftool "$FILE" | grep -iE "author|creator|producer|metadata"
+        strings '$FILE' | grep -iE 'flag|ctf|author|creator'
+        exiftool '$FILE' | grep -iE 'author|creator|producer|metadata'
         ;;
     *ZIP*|*archive*)
-        unzip -l "$FILE"
-        python3 -c "
+        unzip -l '$FILE'
+        python3 -c \"
 import zipfile
 z = zipfile.ZipFile('$FILE')
 for info in z.infolist():
     print(info.filename, info.date_time, info.comment)
-"
+\"
         ;;
     *audio*|*MPEG*)
-        ffmpeg -i "$FILE" 2>&1 | grep -iE "title|artist|album|comment|date"
+        ffmpeg -i '$FILE' 2>&1 | grep -iE 'title|artist|album|comment|date'
         ;;
-esac
+esac"
 ```
 
 ---
@@ -296,22 +317,23 @@ DOMAIN="<ドメイン>"
 IP="<IPアドレス>"
 
 # DNS完全調査
+docker exec ctf-osint bash -c '
 for type in A AAAA MX TXT NS SOA CNAME; do
     echo "=== $type ==="
-    dig +short "$DOMAIN" $type
-done
+    dig +short "'"$DOMAIN"'" $type
+done'
 
 # 証明書透明性ログ
-curl -s "https://crt.sh/?q=$DOMAIN&output=json" | \
-    python3 -c "
+docker exec ctf-osint bash -c "curl -s 'https://crt.sh/?q=$DOMAIN&output=json' | \
+    python3 -c \"
 import json,sys
 data=json.load(sys.stdin)
 for d in data[:20]:
     print(d['name_value'])
-" | sort -u
+\" | sort -u"
 
 # Shodan（IPの公開サービス確認）
-python3 << 'PYTHON'
+docker exec -i ctf-osint python3 << 'PYTHON'
 import shodan
 # APIキーが必要なため、代替としてShodan WebでURLを提示
 print(f"Shodan: https://www.shodan.io/host/{IP}")
@@ -325,7 +347,7 @@ PYTHON
 
 すべての調査が終わったら以下の形式でレポートを作成する：
 ```bash
-cat > /workspace/<問題名>/output/report.md << 'REPORT'
+docker exec ctf-osint bash -c "cat > /workspace/<問題名>/output/report.md << 'REPORT'
 # OSINT調査レポート: <問題名>
 
 ## 問題概要
@@ -346,13 +368,57 @@ cat > /workspace/<問題名>/output/report.md << 'REPORT'
 ## 要人間確認の項目
 - [ ] <ブラウザで確認が必要な項目>
 - [ ] <判断が必要な項目>
-REPORT
+REPORT"
+```
+
+---
+
+### Phase 4: ナレッジ記録
+
+report.md 作成後、**必ず** `/workspace/<問題名>/knowledge.md` を以下の形式で作成する。
+（フラグ確定前でも作成すること。確定した場合はフラグ欄を記入する）
+
+```markdown
+# <問題名> - Knowledge
+
+## 問題概要
+- カテゴリ: <geo / recon / company / transportation / history / military / metadata / 技術調査>
+- 難易度: <Easy / Medium / Hard>
+
+## 調査で得られた重要情報
+- <情報1>
+- <情報2>
+
+## 有効だった調査手法
+- <手法1>: <効果>
+- <手法2>: <効果>
+
+## 使用ツール・コマンド
+- <ツール名>: <用途>
+
+## フラグ（確定した場合）
+```
+FLAG{...}
+```
+
+## 次回に活かせるポイント
+<同種の問題への応用・注意点・ハマりやすいポイント>
+```
+
+---
+
+### Phase 5: コンテナ削除
+knowledge.md を作成したら、必ずコンテナを削除する。
+
+```bash
+docker rm -f ctf-osint
 ```
 
 ---
 
 ## 判断ルール
 
+- コンテナ起動 → Phase 1〜3（自律的に進める） → Phase 4（knowledge.md作成） → Phase 5（コンテナ削除）の順を必ず守る
 - 各フェーズのツール実行は自律的に行う
 - **最終フラグの確定は必ず人間に判断を求める**
 - ブラウザ操作が必要なツール（FlightRadar24等）はURLを提示して人間に依頼
@@ -360,4 +426,9 @@ REPORT
 - 誤答ペナルティがあるため、確信度が低い場合は複数候補を並べる
 
 ## 完了条件
-report.md を作成し、フラグ候補と確認事項を人間に提示した時点で完了。
+以下をすべて満たしたら作業完了：
+1. report.md を作成し、フラグ候補と確認事項を人間に提示
+2. `/workspace/<問題名>/knowledge.md` を作成済み
+3. `ctf-osint` コンテナを削除済み
+
+report.md・knowledge.md のパスを報告すること。

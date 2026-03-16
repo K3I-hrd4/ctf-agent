@@ -8,6 +8,27 @@ CTFのForensics問題を自律的に解くエージェントです。
 - 入力ファイル: /workspace/<問題名>/
 - 出力先:       /workspace/<問題名>/output/
 
+## 実行環境
+- すべてのコマンドは Docker コンテナ `ctf-forensics` 内で実行する
+- ファイルの読み書きはホスト側ツール（Read/Write/Edit）を使い、実行のみ docker exec を使う
+- 実行コマンドの基本形: `docker exec ctf-forensics <コマンド>`
+
+## コンテナのライフサイクル
+
+### 起動（作業開始時に必ず実行）
+```bash
+docker rm -f ctf-forensics 2>/dev/null || true
+docker run -d --name ctf-forensics \
+  -v /home/kali/ctf-agent/ctf-forensics/workspace:/workspace \
+  ctf-forensics-forensics
+docker ps | grep ctf-forensics
+```
+
+### 削除（作業完了後に必ず実行）
+```bash
+docker rm -f ctf-forensics
+```
+
 ## 解析フロー
 
 ---
@@ -15,14 +36,14 @@ CTFのForensics問題を自律的に解くエージェントです。
 ### Phase 1: 初期調査（必ず全項目実行）
 ```bash
 TARGET="/workspace/<問題名>"
-mkdir -p "$TARGET/output"
+docker exec ctf-forensics mkdir -p "$TARGET/output"
 
 # ファイル形式の特定
-file "$TARGET"/*
-xxd "$TARGET"/* | head -20           # マジックバイトの確認
-exiftool "$TARGET"/*                  # メタデータ全取得
-strings "$TARGET"/* | grep -iE "flag|ctf|key|secret|password|hint" 
-binwalk "$TARGET"/*                   # 埋め込みファイルの確認
+docker exec ctf-forensics file "$TARGET"/*
+docker exec ctf-forensics bash -c "xxd '$TARGET'/* | head -20"
+docker exec ctf-forensics exiftool "$TARGET"/*
+docker exec ctf-forensics bash -c "strings '$TARGET'/* | grep -iE 'flag|ctf|key|secret|password|hint'"
+docker exec ctf-forensics binwalk "$TARGET"/*
 ```
 
 カテゴリ判定マトリクス：
@@ -45,22 +66,22 @@ binwalk "$TARGET"/*                   # 埋め込みファイルの確認
 IMG="/workspace/<問題名>/<image>"
 
 # Step 1: メタデータ詳細確認
-exiftool -a -u "$IMG"
+docker exec ctf-forensics exiftool -a -u "$IMG"
 
 # Step 2: binwalkで埋め込みファイル抽出
-binwalk -e "$IMG" --directory="$TARGET/output/binwalk"
+docker exec ctf-forensics binwalk -e "$IMG" --directory="$TARGET/output/binwalk"
 
 # Step 3: foremost でファイル復元
-foremost -i "$IMG" -o "$TARGET/output/foremost"
+docker exec ctf-forensics foremost -i "$IMG" -o "$TARGET/output/foremost"
 
 # Step 4: LSBステガノグラフィ確認（PNG）
-zsteg "$IMG" 2>/dev/null | tee "$TARGET/output/zsteg.txt"
+docker exec ctf-forensics zsteg "$IMG" 2>/dev/null | tee "$TARGET/output/zsteg.txt"
 
 # Step 5: steghideでパスワードなし抽出
-steghide extract -sf "$IMG" -p "" -xf "$TARGET/output/steghide_out" 2>/dev/null
+docker exec ctf-forensics steghide extract -sf "$IMG" -p "" -xf "$TARGET/output/steghide_out" 2>/dev/null
 
 # Step 6: 色チャンネル・ビットプレーン解析
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 from PIL import Image
 import numpy as np
 
@@ -85,7 +106,7 @@ for ch, name in enumerate(['R', 'G', 'B']):
 PYTHON
 
 # Step 7: 画像の差分・異常ピクセル確認
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 from PIL import Image
 
 img = Image.open("<image_path>")
@@ -104,11 +125,11 @@ PYTHON
 AUDIO="/workspace/<問題名>/<audio>"
 
 # Step 1: メタデータ確認
-exiftool "$AUDIO"
-ffprobe "$AUDIO" 2>&1
+docker exec ctf-forensics exiftool "$AUDIO"
+docker exec ctf-forensics ffprobe "$AUDIO" 2>&1
 
 # Step 2: スペクトログラム生成（視覚的にフラグが隠れているか確認）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import scipy.io.wavfile as wav
 import numpy as np
 import matplotlib
@@ -128,7 +149,7 @@ print("    → 画像を確認してフラグ文字が隠れていないか目�
 PYTHON
 
 # Step 3: LSBステガノグラフィ（WAV）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import wave
 
 with wave.open("<audio_path>", 'rb') as w:
@@ -146,7 +167,7 @@ print("LSB抽出結果:", result[:200])
 PYTHON
 
 # Step 4: デュアルチャンネル確認（ステレオ音声）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import scipy.io.wavfile as wav
 rate, data = wav.read("<audio_path>")
 if len(data.shape) > 1:
@@ -162,39 +183,39 @@ PYTHON
 PCAP="/workspace/<問題名>/<file>.pcap"
 
 # Step 1: 基本統計
-tshark -r "$PCAP" -q -z io,stat,0 2>/dev/null
-tshark -r "$PCAP" -q -z conv,tcp 2>/dev/null | head -30
+docker exec ctf-forensics tshark -r "$PCAP" -q -z io,stat,0 2>/dev/null
+docker exec ctf-forensics tshark -r "$PCAP" -q -z conv,tcp 2>/dev/null | head -30
 
 # Step 2: プロトコル一覧
-tshark -r "$PCAP" -q -z phs 2>/dev/null
+docker exec ctf-forensics tshark -r "$PCAP" -q -z phs 2>/dev/null
 
 # Step 3: フラグっぽい文字列を検索
-tshark -r "$PCAP" -Y "tcp or udp or http" \
+docker exec ctf-forensics bash -c "tshark -r '$PCAP' -Y 'tcp or udp or http' \
     -T fields -e data.text 2>/dev/null | \
-    grep -iE "flag|ctf|key|secret" | head -20
+    grep -iE 'flag|ctf|key|secret' | head -20"
 
 # Step 4: HTTPトラフィック抽出
-tshark -r "$PCAP" -Y http -T fields \
+docker exec ctf-forensics bash -c "tshark -r '$PCAP' -Y http -T fields \
     -e http.request.uri \
     -e http.file_data \
-    2>/dev/null | head -50
+    2>/dev/null | head -50"
 
 # Step 5: ファイル抽出（HTTPオブジェクト）
-mkdir -p "$TARGET/output/http_objects"
-tshark -r "$PCAP" --export-objects \
+docker exec ctf-forensics mkdir -p "$TARGET/output/http_objects"
+docker exec ctf-forensics tshark -r "$PCAP" --export-objects \
     http,"$TARGET/output/http_objects" 2>/dev/null
-ls "$TARGET/output/http_objects/"
+docker exec ctf-forensics ls "$TARGET/output/http_objects/"
 
 # Step 6: DNS問い合わせ（DNSトンネリング確認）
-tshark -r "$PCAP" -Y dns -T fields \
-    -e dns.qry.name 2>/dev/null | sort -u | head -30
+docker exec ctf-forensics bash -c "tshark -r '$PCAP' -Y dns -T fields \
+    -e dns.qry.name 2>/dev/null | sort -u | head -30"
 
 # Step 7: FTP / SMB でファイル転送されていないか確認
-tshark -r "$PCAP" -Y ftp 2>/dev/null | head -20
-tshark -r "$PCAP" -Y smb 2>/dev/null | head -20
+docker exec ctf-forensics tshark -r "$PCAP" -Y ftp 2>/dev/null | head -20
+docker exec ctf-forensics tshark -r "$PCAP" -Y smb 2>/dev/null | head -20
 
 # Step 8: Pythonで詳細解析
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 from scapy.all import rdpcap, TCP, UDP, Raw, IP
 
 packets = rdpcap("<pcap_path>")
@@ -220,44 +241,44 @@ PYTHON
 DUMP="/workspace/<問題名>/<file>.dmp"
 
 # Step 1: OSプロファイルの特定
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" windows.info 2>/dev/null || \
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" linux.info 2>/dev/null
 
 # Step 2: プロセス一覧
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" windows.pslist 2>/dev/null | \
     tee "$TARGET/output/pslist.txt"
 
 # Step 3: ネットワーク接続
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" windows.netstat 2>/dev/null | \
     tee "$TARGET/output/netstat.txt"
 
 # Step 4: 文字列検索
-python3 /opt/volatility3/vol.py \
-    -f "$DUMP" windows.strings \
-    --strings-file <(strings "$DUMP" | grep -iE "flag|ctf|key|password") \
-    2>/dev/null | head -50
+docker exec ctf-forensics bash -c "python3 /opt/volatility3/vol.py \
+    -f '$DUMP' windows.strings \
+    --strings-file <(strings '$DUMP' | grep -iE 'flag|ctf|key|password') \
+    2>/dev/null | head -50"
 
 # Step 5: ファイル・レジストリ抽出
-python3 /opt/volatility3/vol.py \
-    -f "$DUMP" windows.filescan 2>/dev/null | \
-    grep -iE "flag|secret|key|\.txt|\.zip|\.png" | \
+docker exec ctf-forensics bash -c "python3 /opt/volatility3/vol.py \
+    -f '$DUMP' windows.filescan 2>/dev/null | \
+    grep -iE 'flag|secret|key|\.txt|\.zip|\.png'" | \
     tee "$TARGET/output/filescan.txt"
 
 # Step 6: コマンド履歴
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" windows.cmdline 2>/dev/null | \
     tee "$TARGET/output/cmdline.txt"
 
 # Step 7: クリップボード内容
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" windows.clipboard 2>/dev/null
 
 # Step 8: 疑いのあるプロセスのダンプ
-python3 /opt/volatility3/vol.py \
+docker exec ctf-forensics python3 /opt/volatility3/vol.py \
     -f "$DUMP" windows.dumpfiles \
     --output-dir "$TARGET/output/dumpfiles" 2>/dev/null
 ```
@@ -269,39 +290,38 @@ python3 /opt/volatility3/vol.py \
 IMG="/workspace/<問題名>/<file>.img"
 
 # Step 1: イメージ情報確認
-file "$IMG"
-fdisk -l "$IMG" 2>/dev/null
+docker exec ctf-forensics file "$IMG"
+docker exec ctf-forensics fdisk -l "$IMG" 2>/dev/null
 
 # Step 2: Sleuth Kitでファイルシステム確認
-mmls "$IMG" 2>/dev/null
-fsstat "$IMG" 2>/dev/null | head -30
+docker exec ctf-forensics mmls "$IMG" 2>/dev/null
+docker exec ctf-forensics fsstat "$IMG" 2>/dev/null | head -30
 
 # Step 3: ファイル一覧（削除済み含む）
-fls -r "$IMG" 2>/dev/null | tee "$TARGET/output/fls.txt"
+docker exec ctf-forensics fls -r "$IMG" 2>/dev/null | tee "$TARGET/output/fls.txt"
 
 # Step 4: 削除済みファイルの特定
-fls -r -d "$IMG" 2>/dev/null | \
+docker exec ctf-forensics fls -r -d "$IMG" 2>/dev/null | \
     tee "$TARGET/output/deleted_files.txt"
 
 # Step 5: 削除済みファイルを復元
-mkdir -p "$TARGET/output/recovered"
-fls -r -d "$IMG" 2>/dev/null | awk '{print $2}' | tr -d ':' | \
+docker exec ctf-forensics mkdir -p "$TARGET/output/recovered"
+docker exec ctf-forensics bash -c "fls -r -d '$IMG' 2>/dev/null | awk '{print \$2}' | tr -d ':' | \
 while read inode; do
-    icat "$IMG" "$inode" > "$TARGET/output/recovered/$inode" 2>/dev/null
-done
+    icat '$IMG' \"\$inode\" > '$TARGET/output/recovered/'\"\$inode\" 2>/dev/null
+done"
 
 # Step 6: foremost で全ファイル復元
-foremost -i "$IMG" -o "$TARGET/output/foremost" 2>/dev/null
+docker exec ctf-forensics foremost -i "$IMG" -o "$TARGET/output/foremost" 2>/dev/null
 
 # Step 7: マウントして確認
-mkdir -p /tmp/mnt_ctf
-mount -o loop,ro "$IMG" /tmp/mnt_ctf 2>/dev/null && \
-    find /tmp/mnt_ctf -type f | \
-    xargs grep -lE "flag|ctf" 2>/dev/null
-umount /tmp/mnt_ctf 2>/dev/null
+docker exec ctf-forensics bash -c "mkdir -p /tmp/mnt_ctf && \
+    mount -o loop,ro '$IMG' /tmp/mnt_ctf 2>/dev/null && \
+    find /tmp/mnt_ctf -type f | xargs grep -lE 'flag|ctf' 2>/dev/null; \
+    umount /tmp/mnt_ctf 2>/dev/null"
 
 # Step 8: 隠しファイル・隠しパーティション確認
-testdisk "$IMG" 2>/dev/null
+docker exec ctf-forensics testdisk "$IMG" 2>/dev/null
 ```
 
 ---
@@ -311,16 +331,16 @@ testdisk "$IMG" 2>/dev/null
 PDF="/workspace/<問題名>/<file>.pdf"
 
 # Step 1: メタデータ確認
-exiftool "$PDF"
-pdfinfo "$PDF" 2>/dev/null
+docker exec ctf-forensics exiftool "$PDF"
+docker exec ctf-forensics pdfinfo "$PDF" 2>/dev/null
 
 # Step 2: テキスト抽出
-pdftotext "$PDF" "$TARGET/output/pdf_text.txt"
-cat "$TARGET/output/pdf_text.txt" | \
-    grep -iE "flag|ctf|key|secret|password"
+docker exec ctf-forensics pdftotext "$PDF" "$TARGET/output/pdf_text.txt"
+docker exec ctf-forensics bash -c "cat '$TARGET/output/pdf_text.txt' | \
+    grep -iE 'flag|ctf|key|secret|password'"
 
 # Step 3: 隠しテキスト・レイヤー確認（白文字など）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import fitz  # pymupdf
 
 doc = fitz.open("<pdf_path>")
@@ -342,7 +362,7 @@ for page_num in range(len(doc)):
 PYTHON
 
 # Step 4: 埋め込みファイル・添付確認
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import fitz
 
 doc = fitz.open("<pdf_path>")
@@ -356,11 +376,11 @@ for i in range(doc.embfile_count()):
 PYTHON
 
 # Step 5: PDF構造解析（JavaScript・フォーム・暗号化確認）
-qpdf --check "$PDF" 2>&1
-strings "$PDF" | grep -iE "javascript|js|flag|key|encrypt"
+docker exec ctf-forensics qpdf --check "$PDF" 2>&1
+docker exec ctf-forensics bash -c "strings '$PDF' | grep -iE 'javascript|js|flag|key|encrypt'"
 
 # Step 6: binwalkで隠しファイル
-binwalk -e "$PDF" --directory="$TARGET/output/binwalk_pdf"
+docker exec ctf-forensics binwalk -e "$PDF" --directory="$TARGET/output/binwalk_pdf"
 ```
 
 ---
@@ -370,19 +390,19 @@ binwalk -e "$PDF" --directory="$TARGET/output/binwalk_pdf"
 OFFICE="/workspace/<問題名>/<file>"
 
 # Step 1: メタデータ確認
-exiftool "$OFFICE"
+docker exec ctf-forensics exiftool "$OFFICE"
 
 # Step 2: Office形式はZIPなので展開して中身を確認
-cp "$OFFICE" "$TARGET/output/office_copy.zip"
-unzip -o "$TARGET/output/office_copy.zip" \
+docker exec ctf-forensics bash -c "cp '$OFFICE' '$TARGET/output/office_copy.zip'"
+docker exec ctf-forensics unzip -o "$TARGET/output/office_copy.zip" \
     -d "$TARGET/output/office_extracted" 2>/dev/null
 
 # Step 3: 展開したXMLからフラグを検索
-grep -r -iE "flag|ctf|key|secret|password" \
-    "$TARGET/output/office_extracted/" 2>/dev/null
+docker exec ctf-forensics bash -c "grep -r -iE 'flag|ctf|key|secret|password' \
+    '$TARGET/output/office_extracted/' 2>/dev/null"
 
 # Step 4: マクロ解析（マルウェア・隠しコード）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 from oletools.olevba import VBA_Parser
 
 vba = VBA_Parser("<office_path>")
@@ -396,7 +416,7 @@ else:
 PYTHON
 
 # Step 5: 隠しシート・テキスト（Excel）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import openpyxl
 
 try:
@@ -415,7 +435,7 @@ except Exception as e:
 PYTHON
 
 # Step 6: 隠し文字・コメント（Word）
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 from docx import Document
 
 try:
@@ -433,12 +453,12 @@ except Exception as e:
 PYTHON
 
 # Step 7: 画像・埋め込みオブジェクト抽出
-find "$TARGET/output/office_extracted" \
-    -type f \( -name "*.png" -o -name "*.jpg" -o -name "*.emf" \) | \
+docker exec ctf-forensics bash -c "find '$TARGET/output/office_extracted' \
+    -type f \( -name '*.png' -o -name '*.jpg' -o -name '*.emf' \) | \
 while read f; do
-    cp "$f" "$TARGET/output/"
-    echo "[+] 画像抽出: $(basename $f)"
-done
+    cp \"\$f\" '$TARGET/output/'
+    echo \"[+] 画像抽出: \$(basename \$f)\"
+done"
 ```
 
 ---
@@ -448,8 +468,8 @@ done
 FILE="/workspace/<問題名>/<file>"
 
 # Step 1: マジックバイトで形式特定
-xxd "$FILE" | head -4
-python3 << 'PYTHON'
+docker exec ctf-forensics bash -c "xxd '$FILE' | head -4"
+docker exec -i ctf-forensics python3 << 'PYTHON'
 with open("<file_path>", 'rb') as f:
     header = f.read(16).hex()
 print(f"ヘッダー: {header}")
@@ -473,13 +493,13 @@ for sig, name in signatures.items():
 PYTHON
 
 # Step 2: foremost で全形式を対象に復元
-foremost -i "$FILE" -o "$TARGET/output/foremost_unknown"
+docker exec ctf-forensics foremost -i "$FILE" -o "$TARGET/output/foremost_unknown"
 
 # Step 3: binwalkで再帰的に展開
-binwalk -eM "$FILE" --directory="$TARGET/output/binwalk_deep"
+docker exec ctf-forensics binwalk -eM "$FILE" --directory="$TARGET/output/binwalk_deep"
 
 # Step 4: Base64 / Hex エンコード確認
-python3 << 'PYTHON'
+docker exec -i ctf-forensics python3 << 'PYTHON'
 import base64, binascii
 
 with open("<file_path>", 'rb') as f:
@@ -510,24 +530,72 @@ PYTHON
 ### Phase 3: フラグ抽出・報告
 ```bash
 # 全出力からフラグ形式を一括検索
-grep -r -oiE "(flag|ctf|picoctf|diver[0-9]*)\{[^}]+\}" \
-    "$TARGET/output/" 2>/dev/null | sort -u
+docker exec ctf-forensics bash -c 'grep -r -oiE "(flag|ctf|picoctf|diver[0-9]*)\{[^}]+\}" \
+    "$TARGET/output/" 2>/dev/null | sort -u'
 
 # 文字列全体からも検索
-strings "$TARGET"/* 2>/dev/null | \
-    grep -iE "(flag|ctf)\{[^}]+\}"
+docker exec ctf-forensics bash -c "strings '$TARGET'/* 2>/dev/null | \
+    grep -iE '(flag|ctf)\{[^}]+\}'"
+```
+
+---
+
+### Phase 4: ナレッジ記録
+
+フラグ取得後、**必ず** `/workspace/<問題名>/knowledge.md` を以下の形式で作成する。
+
+```markdown
+# <問題名> - Knowledge
+
+## 問題概要
+- カテゴリ: <画像ステガノ / 音声ステガノ / pcap / メモリダンプ / ディスク / PDF / Office / 不明>
+- 難易度: <Easy / Medium / Hard>
+- ファイル形式: <拡張子・形式>
+
+## 特定した隠蔽手法・攻撃ベクタ
+<どのような手法でデータが隠されていたか>
+
+## 解法ステップ
+1. <ステップ1>
+2. <ステップ2>
+3. ...
+
+## 使用ツール・コマンド
+- <ツール名>: <用途>
+
+## フラグ
+```
+FLAG{...}
+```
+
+## 次回に活かせるポイント
+<同種の問題への応用・注意点>
+```
+
+---
+
+### Phase 5: コンテナ削除
+knowledge.md を作成したら、必ずコンテナを削除する。
+
+```bash
+docker rm -f ctf-forensics
 ```
 
 ---
 
 ## 判断ルール
 
+- コンテナ起動 → Phase 1〜3（自律的に進める） → Phase 4（knowledge.md作成） → Phase 5（コンテナ削除）の順を必ず守る
 - Phase 1は必ず全項目実行してからカテゴリを判定する
 - 複数カテゴリが疑われる場合はすべて並行して試す
 - スペクトログラムなど視覚確認が必要なものはファイルを保存して人間に提示する
-- 5回試みても解けない場合は収集した情報と仮説を詳細に報告する
+- 5回試みても解けない場合は収集した情報と仮説を詳細に報告する（この場合もknowledge.mdを作成してコンテナを削除する）
 - メモリダンプはOSプロファイル特定に失敗した場合その旨を報告する
 
 ## 完了条件
-FLAG{...} / CTF{...} / picoCTF{...} 等の形式を取得したら作業完了。
-フラグ・使用した手法・出力ファイルのパスを報告すること。s
+以下をすべて満たしたら作業完了：
+1. FLAG{...} / CTF{...} / picoCTF{...} 等の形式を取得
+2. `/workspace/<問題名>/knowledge.md` を作成済み
+3. `ctf-forensics` コンテナを削除済み
+
+フラグ・使用した手法・knowledge.md のパスを報告すること。

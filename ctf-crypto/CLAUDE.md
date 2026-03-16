@@ -8,6 +8,30 @@ CTFのCrypto問題を自律的に解くエージェントです。
 ## 作業ディレクトリ
 - 問題ファイル: /workspace/<問題名>/
 - 出力先:       /workspace/<問題名>/output/solve.py
+- ナレッジ:     /workspace/<問題名>/knowledge.md
+
+## 実行環境
+- すべてのコマンドは Docker コンテナ `ctf-crypto` 内で実行する
+- ファイルの読み書きはホスト側ツール（Read/Write/Edit）を使い、実行のみ docker exec を使う
+- 実行コマンドの基本形: `docker exec ctf-crypto <コマンド>`
+
+## コンテナのライフサイクル
+
+### 起動（作業開始時に必ず実行）
+```bash
+# 既存コンテナが残っている場合は削除してから起動
+docker rm -f ctf-crypto 2>/dev/null || true
+docker run -d --name ctf-crypto \
+  -v /home/kali/ctf-agent/ctf-crypto/workspace:/workspace \
+  ctf-crypto-crypto
+# 起動確認
+docker ps | grep ctf-crypto
+```
+
+### 削除（作業完了後に必ず実行）
+```bash
+docker rm -f ctf-crypto
+```
 
 ## 解析フロー
 
@@ -17,9 +41,9 @@ CTFのCrypto問題を自律的に解くエージェントです。
 問題ファイルの内容を把握し、暗号カテゴリを判定する。
 ```bash
 # ファイル一覧と内容確認
-ls -la /workspace/<問題名>/
-cat /workspace/<問題名>/*.py 2>/dev/null
-cat /workspace/<問題名>/*.txt 2>/dev/null
+docker exec ctf-crypto ls -la /workspace/<問題名>/
+docker exec ctf-crypto bash -c 'cat /workspace/<問題名>/*.py 2>/dev/null'
+docker exec ctf-crypto bash -c 'cat /workspace/<問題名>/*.txt 2>/dev/null'
 ```
 
 カテゴリ判定マトリクス：
@@ -110,13 +134,13 @@ def check_ecb(ciphertext_hex):
 まずRsaCtfToolで自動攻撃を試み、失敗したら手動で攻撃を選択する。
 ```bash
 # Step 1: RsaCtfToolで全攻撃を自動試行
-python3 /opt/RsaCtfTool/RsaCtfTool.py \
+docker exec ctf-crypto python3 /opt/RsaCtfTool/RsaCtfTool.py \
     --publickey /workspace/<問題名>/*.pub \
     --decryptfile /workspace/<問題名>/*.enc \
     2>/dev/null
 
 # 鍵ファイルがない場合はn, e, cを直接指定
-python3 /opt/RsaCtfTool/RsaCtfTool.py \
+docker exec ctf-crypto python3 /opt/RsaCtfTool/RsaCtfTool.py \
     --n <n値> --e <e値> \
     --decrypt <c値>
 ```
@@ -197,7 +221,7 @@ with open('/workspace/<問題名>/output/sage_solve.sage', 'w') as f:
 ```
 ```bash
 # SageMathで実行
-sage /workspace/<問題名>/output/sage_solve.sage
+docker exec ctf-crypto sage /workspace/<問題名>/output/sage_solve.sage
 ```
 
 ---
@@ -205,24 +229,24 @@ sage /workspace/<問題名>/output/sage_solve.sage
 ### Phase 2E: ハッシュ解析
 ```bash
 # Step 1: ハッシュ形式の特定
-hashid "<ハッシュ値>"
+docker exec ctf-crypto hashid "<ハッシュ値>"
 
 # Step 2: オンラインDBで逆引き
 # （ネットワーク接続がある場合）
-curl -s "https://md5decrypt.net/Api/api.php?hash=<hash>&hash_type=md5&email=x&code=x" 2>/dev/null
+docker exec ctf-crypto curl -s "https://md5decrypt.net/Api/api.php?hash=<hash>&hash_type=md5&email=x&code=x" 2>/dev/null
 
 # Step 3: john で辞書攻撃
-echo "<ハッシュ値>" > /tmp/hash.txt
-john --wordlist=/usr/share/john/password.lst /tmp/hash.txt
-john --show /tmp/hash.txt
+docker exec ctf-crypto bash -c 'echo "<ハッシュ値>" > /tmp/hash.txt'
+docker exec ctf-crypto john --wordlist=/usr/share/john/password.lst /tmp/hash.txt
+docker exec ctf-crypto john --show /tmp/hash.txt
 
 # Step 4: hashcat で総当たり
-hashcat -m 0 /tmp/hash.txt /usr/share/john/password.lst 2>/dev/null
+docker exec ctf-crypto hashcat -m 0 /tmp/hash.txt /usr/share/john/password.lst 2>/dev/null
 # -m 0: MD5, -m 100: SHA1, -m 1400: SHA256
 
 # Step 5: Length extension attackの確認
 # SHA256/SHA512でHMAC検証が甘い場合に有効
-python3 -c "
+docker exec ctf-crypto python3 -c "
 import hlextend
 sha = hlextend.new('sha256')
 new_msg, new_sig = sha.extend(b'<追加データ>', b'<既知メッセージ>', <鍵長>, '<既知署名>')
@@ -267,7 +291,7 @@ def padding_oracle(ciphertext_hex):
 ### Phase 3: フラグ検証・報告
 ```bash
 # 得られたフラグを確認
-python3 /workspace/<問題名>/output/solve.py
+docker exec ctf-crypto python3 /workspace/<問題名>/output/solve.py
 
 # フラグ形式の確認
 # picoCTF{...} / CTF{...} / flag{...}
@@ -275,15 +299,65 @@ python3 /workspace/<問題名>/output/solve.py
 
 ---
 
+### Phase 4: ナレッジ記録
+
+フラグ取得後、**必ず** `/workspace/<問題名>/knowledge.md` を以下の形式で作成する。
+
+```markdown
+# <問題名> - Knowledge
+
+## 問題概要
+- カテゴリ: <古典暗号 / AES / RSA / ECC / ハッシュ / サーバー接続型>
+- 難易度: <Easy / Medium / Hard>
+- 使用ファイル: <ファイル名一覧>
+
+## 特定した脆弱性・攻撃手法
+<脆弱性の説明と、なぜその攻撃が有効だったか>
+
+## 解法ステップ
+1. <ステップ1>
+2. <ステップ2>
+3. ...
+
+## 使用ツール・コマンド
+- <ツール名>: <用途>
+
+## 解法スクリプト
+`/workspace/<問題名>/output/solve.py` 参照
+
+## フラグ
+```
+FLAG{...}
+```
+
+## 次回に活かせるポイント
+<同種の問題への応用・注意点>
+```
+
+---
+
+### Phase 5: コンテナ削除
+knowledge.md を作成したら、必ずコンテナを削除する。
+
+```bash
+docker rm -f ctf-crypto
+```
+
+---
+
 ## 判断ルール
 
-- Phase 1〜3 は人間に確認せず自律的に進める
+- コンテナ起動 → Phase 1〜3（自律的に進める） → Phase 4（knowledge.md作成） → Phase 5（コンテナ削除） の順を必ず守る
 - RsaCtfToolが失敗した場合のみ手動攻撃に切り替える
 - SageMathはECC問題では最優先で使う
 - サーバー接続型は oracle() 関数経由で必ず抽象化する
-- 5回試みても解けない場合は現状の分析と仮説を詳細に報告する
+- 5回試みても解けない場合は現状の分析と仮説を詳細に報告する（この場合もknowledge.mdを作成してコンテナを削除する）
 - 解けた場合は solve.py と攻撃手法の名前を必ず報告する
 
 ## 完了条件
-FLAG{...} / CTF{...} / picoCTF{...} 等の形式のフラグを取得したら作業完了。
-フラグと使用した攻撃手法、/workspace/<問題名>/output/solve.py のパスを報告すること。
+以下をすべて満たしたら作業完了：
+1. FLAG{...} / CTF{...} / picoCTF{...} 等の形式のフラグを取得
+2. `/workspace/<問題名>/knowledge.md` を作成済み
+3. `ctf-crypto` コンテナを削除済み
+
+フラグ・使用した攻撃手法・knowledge.md のパスを報告すること。

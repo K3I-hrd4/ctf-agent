@@ -10,6 +10,27 @@ URLを渡されたら、フラグを取得するまで人間の介入なしに�
   - recon.txt    : 偵察結果まとめ
   - requests.txt : 送受信ログ
 
+## 実行環境
+- すべてのコマンドは Docker コンテナ `ctf-web` 内で実行する
+- ファイルの読み書きはホスト側ツール（Read/Write/Edit）を使い、実行のみ docker exec を使う
+- 実行コマンドの基本形: `docker exec ctf-web <コマンド>`
+
+## コンテナのライフサイクル
+
+### 起動（作業開始時に必ず実行）
+```bash
+docker rm -f ctf-web 2>/dev/null || true
+docker run -d --name ctf-web \
+  -v /home/kali/ctf-agent/ctf-web/workspace:/workspace \
+  ctf-web-web
+docker ps | grep ctf-web
+```
+
+### 削除（作業完了後に必ず実行）
+```bash
+docker rm -f ctf-web
+```
+
 ## 解析フロー
 
 ---
@@ -17,36 +38,35 @@ URLを渡されたら、フラグを取得するまで人間の介入なしに�
 ### Phase 1: 偵察（必ず最初に全項目実行）
 ```bash
 TARGET="<URL>"
-mkdir -p /workspace/<問題名>/output
+docker exec ctf-web mkdir -p /workspace/<問題名>/output
 
 # 1-1. サーバー情報・ヘッダー確認
-curl -sv "$TARGET" 2>&1 | tee /workspace/<問題名>/output/recon.txt
+docker exec ctf-web curl -sv "$TARGET" 2>&1 | tee /workspace/<問題名>/output/recon.txt
 
 # 1-2. robots.txt / sitemap
-curl -s "$TARGET/robots.txt"
-curl -s "$TARGET/sitemap.xml"
+docker exec ctf-web curl -s "$TARGET/robots.txt"
+docker exec ctf-web curl -s "$TARGET/sitemap.xml"
 
 # 1-3. ディレクトリ探索
-gobuster dir -u "$TARGET" \
+docker exec ctf-web gobuster dir -u "$TARGET" \
     -w /usr/share/wordlists/common.txt \
     -t 20 -q \
     --no-error \
     2>/dev/null | tee -a /workspace/<問題名>/output/recon.txt
 
 # 1-4. よくある隠しファイル確認
-for path in /.git/HEAD /.env /backup.zip /admin /login \
-            /flag /flag.txt /secret /?debug=1 /console; do
-    code=$(curl -s -o /dev/null -w "%{http_code}" "$TARGET$path")
+docker exec ctf-web bash -c '
+for path in /.git/HEAD /.env /backup.zip /admin /login /flag /flag.txt /secret /?debug=1 /console; do
+    code=$(curl -s -o /dev/null -w "%{http_code}" "'"$TARGET"'$path")
     echo "$code $path"
-done
+done'
 
 # 1-5. Cookieとセッション確認
-curl -sc /tmp/cookies.txt "$TARGET" > /dev/null
-cat /tmp/cookies.txt
+docker exec ctf-web bash -c "curl -sc /tmp/cookies.txt '$TARGET' > /dev/null && cat /tmp/cookies.txt"
 
 # 1-6. ページソース確認（コメント・隠しフィールド・JSファイル）
-curl -s "$TARGET" | grep -iE "<!--.*-->|flag|secret|admin|debug|TODO"
-curl -s "$TARGET" | grep -oE 'src="[^"]+\.js"' | sort -u
+docker exec ctf-web bash -c "curl -s '$TARGET' | grep -iE '<!--.*-->|flag|secret|admin|debug|TODO'"
+docker exec ctf-web bash -c "curl -s '$TARGET' | grep -oE 'src=\"[^\"]+\.js\"' | sort -u"
 ```
 
 偵察結果をもとに以下の判定を行い、該当フェーズへ進む：
@@ -68,7 +88,7 @@ curl -s "$TARGET" | grep -oE 'src="[^"]+\.js"' | sort -u
 TARGET="<URL>"
 
 # sqlmapで自動スキャン
-sqlmap -u "$TARGET" \
+docker exec ctf-web sqlmap -u "$TARGET" \
     --batch \
     --level=3 \
     --risk=2 \
@@ -77,18 +97,18 @@ sqlmap -u "$TARGET" \
     2>/dev/null
 
 # ログインフォームの場合
-sqlmap -u "$TARGET/login" \
+docker exec ctf-web sqlmap -u "$TARGET/login" \
     --data="username=admin&password=pass" \
     --batch --dbs \
     --output-dir=/workspace/<問題名>/output/sqlmap
 
 # フラグが入っているテーブルを探す
-sqlmap -u "$TARGET" \
+docker exec ctf-web sqlmap -u "$TARGET" \
     --batch \
     -D <database> --tables \
     --output-dir=/workspace/<問題名>/output/sqlmap
 
-sqlmap -u "$TARGET" \
+docker exec ctf-web sqlmap -u "$TARGET" \
     --batch \
     -D <database> -T <table> --dump \
     --output-dir=/workspace/<問題名>/output/sqlmap
@@ -298,17 +318,15 @@ for key in weak_keys:
 ### Phase 2F: Gitリーク
 ```bash
 # .gitが露出している場合、ソースコードを復元する
-mkdir -p /workspace/<問題名>/output/git-dump
-cd /workspace/<問題名>/output/git-dump
+docker exec ctf-web mkdir -p /workspace/<問題名>/output/git-dump
 
 # git-dumper でリポジトリを丸ごと取得
-pip3 install git-dumper -q
-git-dumper "<URL>/.git" .
+docker exec ctf-web bash -c 'cd /workspace/<問題名>/output/git-dump && pip3 install git-dumper -q && git-dumper "<URL>/.git" .'
 
 # 復元されたソースを確認
-grep -r "flag\|secret\|password\|key" . --include="*.py" --include="*.php" --include="*.env"
-git log --oneline
-git show HEAD
+docker exec ctf-web bash -c 'cd /workspace/<問題名>/output/git-dump && grep -r "flag\|secret\|password\|key" . --include="*.py" --include="*.php" --include="*.env"'
+docker exec ctf-web bash -c 'cd /workspace/<問題名>/output/git-dump && git log --oneline'
+docker exec ctf-web bash -c 'cd /workspace/<問題名>/output/git-dump && git show HEAD'
 ```
 
 ---
@@ -365,24 +383,74 @@ for headers in headers_list:
 ### Phase 3: フラグ抽出・報告
 ```bash
 # レスポンスからフラグ形式を検索
-grep -oiE "(flag|ctf|picoctf)\{[^}]+\}" \
-    /workspace/<問題名>/output/*.txt 2>/dev/null
+docker exec ctf-web bash -c 'grep -oiE "(flag|ctf|picoctf)\{[^}]+\}" /workspace/<問題名>/output/*.txt 2>/dev/null'
 
-python3 /workspace/<問題名>/output/solve.py | \
+docker exec ctf-web python3 /workspace/<問題名>/output/solve.py | \
     grep -oiE "(flag|ctf|picoctf)\{[^}]+\}"
+```
+
+---
+
+### Phase 4: ナレッジ記録
+
+フラグ取得後、**必ず** `/workspace/<問題名>/knowledge.md` を以下の形式で作成する。
+
+```markdown
+# <問題名> - Knowledge
+
+## 問題概要
+- カテゴリ: <SQLi / XSS / SSRF / LFI / SSTI / JWT / Gitリーク / 認証バイパス>
+- 難易度: <Easy / Medium / Hard>
+- 対象URL: <URL>
+
+## 特定した脆弱性・攻撃手法
+<脆弱性の説明と、なぜその攻撃が有効だったか>
+
+## 解法ステップ
+1. <ステップ1>
+2. <ステップ2>
+3. ...
+
+## 使用ツール・コマンド
+- <ツール名>: <用途>
+
+## 解法スクリプト
+`/workspace/<問題名>/output/solve.py` 参照
+
+## フラグ
+```
+FLAG{...}
+```
+
+## 次回に活かせるポイント
+<同種の問題への応用・注意点>
+```
+
+---
+
+### Phase 5: コンテナ削除
+knowledge.md を作成したら、必ずコンテナを削除する。
+
+```bash
+docker rm -f ctf-web
 ```
 
 ---
 
 ## 判断ルール
 
+- コンテナ起動 → Phase 1〜3（自律的に進める） → Phase 4（knowledge.md作成） → Phase 5（コンテナ削除）の順を必ず守る
 - Phase 1は必ず全項目実行してから次に進む
 - 複数の脆弱性が疑われる場合は可能性が高い順に試す
 - sqlmapは --batch フラグを必ず付けて自動実行する
 - タイムアウトは全リクエストに timeout=10 を設定する
-- 5回試みても解けない場合は偵察結果と仮説を詳細に報告する
+- 5回試みても解けない場合は偵察結果と仮説を詳細に報告する（この場合もknowledge.mdを作成してコンテナを削除する）
 - フラグが得られた場合は使用した攻撃手法も必ず報告する
 
 ## 完了条件
-flag{...} / FLAG{...} / CTF{...} / picoCTF{...} 等の形式を取得したら作業完了。
-フラグ・攻撃手法・/workspace/<問題名>/output/solve.py のパスを報告すること。
+以下をすべて満たしたら作業完了：
+1. flag{...} / FLAG{...} / CTF{...} / picoCTF{...} 等の形式を取得
+2. `/workspace/<問題名>/knowledge.md` を作成済み
+3. `ctf-web` コンテナを削除済み
+
+フラグ・攻撃手法・knowledge.md のパスを報告すること。

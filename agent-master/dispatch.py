@@ -16,39 +16,44 @@ import shutil
 from pathlib import Path
 
 # ===== 設定 =====
-BASE = Path("/home/kali/ctf/0_ctf-agent")
+BASE = Path("/home/kali/ctf-agent")
 WORKSPACES = {
     "pwn":    BASE / "ctf-pwn/workspace",
     "rev":    BASE / "ctf-rev/workspace",
     "crypto": BASE / "ctf-crypto/workspace",
     "web":    BASE / "ctf-web/workspace",
     "osint":  BASE / "ctf-osint/workspace",
+    "forensics":  BASE / "ctf-forensics/workspace",
 }
 GENRES = list(WORKSPACES.keys())
 
 # ===== Claude Codeへの指示文テンプレート =====
 PROMPTS = {
     "pwn": lambda name, fname: f"""\
-/workspace/{name}/{fname} というバイナリがあります。
+/ctf-pwn/workspace/{name}/ に{fname} というファイルがあります。
 CLAUDE.md の手順に従ってフラグを取得してください。""",
 
     "rev": lambda name, fname: f"""\
-/workspace/{name}/{fname} というバイナリがあります。
+/ctf-rev/workspace/{name}/に{fname} というファイルがあります。
 CLAUDE.md の手順に従ってフラグを特定してください。""",
 
     "crypto": lambda name, fname: f"""\
-/workspace/{name}/ に問題ファイル（{fname}）があります。
+/ctf-crypto/workspace/{name}/ に問題ファイル（{fname}）があります。
 CLAUDE.md の手順に従ってフラグを取得してください。""",
 
     "web": lambda name, fname: f"""\
-/workspace/{name}/ にソースファイル（{fname}）があります。
+/ctf-web/workspace/{name}/ にソースファイル（{fname}）があります。
 対象URL: （ここにURLを入力）
 CLAUDE.md の手順に従ってフラグを取得してください。""",
 
     "osint": lambda name, fname: f"""\
-/workspace/{name}/{fname} があります。
+/ctf-OSINT/ctf-pwn/workspace/{name}/{fname} があります。
 問題文：「（ここに問題文を入力）」
 CLAUDE.md の手順に従って調査してください。""",
+
+    "forensics": lambda name, fname: f"""\
+/ctf-forensics/workspace/{name}/ に問題ファイル（{fname}）があります。
+CLAUDE.md の手順に従ってフラグを取得してください。""",
 }
 
 def usage():
